@@ -4,6 +4,9 @@ const API = "https://api.dexscreener.com";
 const GECKO = "https://api.geckoterminal.com/api/v2";
 const CHAINS = { solana: "SOL", ethereum: "ETH", bsc: "BSC" };
 const GECKO_NET = { solana: "solana", ethereum: "eth", bsc: "bsc" };
+const WHALE = Number(process.env.WHALE_USD) || 5000; // ambang whale (USD), bisa diubah lewat Environment Variable WHALE_USD
+const SB = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
+const SK = process.env.SUPABASE_SECRET_KEY || "";
 
 const getJson = async (url, headers = {}) => {
   const r = await fetch(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(8000) });
@@ -44,6 +47,61 @@ function analyze(p) {
   return { score, ratio, accel, liq, avg, pc24, why: why.join(" ") };
 }
 
+
+// ---- Supabase (cache hasil pemindaian whale + daftar wallet kurasi) ----
+const sbHeaders = () => {
+  const h = { apikey: SK, "content-type": "application/json" };
+  if (SK.startsWith("eyJ")) h.authorization = "Bearer " + SK; // kunci lama berbentuk JWT
+  return h;
+};
+const sbGet = async (path) => {
+  if (!SB || !SK) return [];
+  try {
+    const r = await fetch(`${SB}/rest/v1/${path}`, { headers: sbHeaders(), signal: AbortSignal.timeout(6000) });
+    return r.ok ? r.json() : [];
+  } catch (e) { return []; }
+};
+const sbUpsert = async (rows) => {
+  if (!SB || !SK || !rows.length) return;
+  try {
+    await fetch(`${SB}/rest/v1/whale_cache?on_conflict=k`, {
+      method: "POST", headers: { ...sbHeaders(), prefer: "resolution=merge-duplicates" },
+      body: JSON.stringify(rows), signal: AbortSignal.timeout(6000),
+    });
+  } catch (e) {}
+};
+
+// ---- Analisis transaksi whale ----
+function summarize(trades, tracked) {
+  const buyers = {}, sellers = new Set();
+  let bu = 0, su = 0, cnt = 0;
+  for (const t of trades) {
+    const a = t.attributes || {}, v = n(a.volume_in_usd), w = String(a.tx_from_address || "").toLowerCase();
+    if (v < WHALE || !w) continue;
+    cnt++;
+    if (a.kind === "buy") { bu += v; buyers[w] = (buyers[w] || 0) + 1; }
+    else if (a.kind === "sell") { su += v; sellers.add(w); }
+  }
+  const bw = Object.keys(buyers);
+  return { bu: Math.round(bu), su: Math.round(su), nb: bw.length, ns: sellers.size,
+    rp: bw.filter((w) => buyers[w] >= 2).length, cu: bw.filter((w) => tracked.has(w)).length, cnt };
+}
+// Skor whale 0-100: dominasi beli 35, nilai beli 20, jumlah wallet pembeli 20, beli berulang 15, wallet kurasi 10
+function whaleScore(w) {
+  const tot = w.bu + w.su, dom = tot ? (w.bu - w.su) / tot : 0;
+  return Math.round((tot ? ((dom + 1) / 2) * 35 : 0) + clamp(w.bu / 100000, 0, 1) * 20 +
+    clamp(w.nb / 6, 0, 1) * 20 + clamp(w.rp / 3, 0, 1) * 15 + clamp(w.cu / 2, 0, 1) * 10);
+}
+const usd = (x) => "$" + (x >= 1000 ? Math.round(x / 1000) + "k" : Math.round(x));
+function whaleText(w) {
+  if (!w) return "";
+  if (!w.cnt) return `Tidak ada transaksi di atas ${usd(WHALE)} dalam 24 jam terakhir.`;
+  let s = `Transaksi besar (di atas ${usd(WHALE)}, 24 jam): beli ${usd(w.bu)} dari ${w.nb} wallet, jual ${usd(w.su)} dari ${w.ns} wallet.`;
+  if (w.rp) s += ` ${w.rp} wallet membeli berulang, tanda akumulasi bertahap.`;
+  if (w.cu) s += ` ${w.cu} wallet kurasi ikut membeli.`;
+  return s;
+}
+
 module.exports = async (req, res) => {
   try {
     // Penemuan koin: DexScreener (profil + boost) dan GeckoTerminal (trending, pool baru, volume tertinggi)
@@ -79,23 +137,49 @@ module.exports = async (req, res) => {
       if (!best[key] || n(p.liquidity?.usd) > n(best[key].liquidity?.usd)) best[key] = p;
     });
 
-    const coins = Object.values(best)
+    const base = Object.values(best)
       .filter((p) => CHAINS[p.chainId] && n(p.liquidity?.usd) >= 8000 && n(p.volume?.h24) >= 10000 &&
         (n(p.txns?.h1?.buys) + n(p.txns?.h1?.sells)) >= 10)
-      .map((p) => {
-        const a = analyze(p);
-        return {
-          k: p.chainId + ":" + p.baseToken.address,
-          s: String(p.baseToken.symbol || "?").slice(0, 16),
-          n: String(p.baseToken.name || "").slice(0, 40),
-          c: CHAINS[p.chainId],
-          a: p.pairCreatedAt ? Math.max(0, Math.round((Date.now() - p.pairCreatedAt) / 36e5)) : 9999,
-          sc: a.score, b: a.ratio, x: a.accel, l: a.liq, v: a.avg, p: a.pc24, r: a.why,
-          u: p.url,
-        };
-      })
-      .sort((x, y) => y.sc - x.sc)
+      .map((p) => ({ p, a: analyze(p), k: p.chainId + ":" + p.baseToken.address }))
+      .sort((x, y) => y.a.score - x.a.score)
       .slice(0, 60);
+
+    // Data whale: hasil disimpan di Supabase, pindai maksimal 8 koin per permintaan (batas API gratis)
+    const cache = {};
+    (await sbGet("whale_cache?select=k,data,updated_at&limit=500")).forEach((r) => (cache[r.k] = r));
+    const tracked = new Set((await sbGet("tracked_wallets?select=address&limit=1000")).map((r) => String(r.address).toLowerCase()));
+    const now = Date.now();
+    const age = (k) => (cache[k] ? now - new Date(cache[k].updated_at).getTime() : 1e12);
+    const toScan = base.slice(0, 25).filter((c) => c.p.pairAddress && age(c.k) > 10 * 60 * 1000)
+      .sort((x, y) => age(y.k) - age(x.k)).slice(0, 8);
+    const rows = [];
+    await Promise.all(toScan.map(async (c) => {
+      try {
+        const d = await getJson(`${GECKO}/networks/${GECKO_NET[c.p.chainId]}/pools/${c.p.pairAddress}/trades?trade_volume_in_usd_greater_than=${WHALE}`,
+          { accept: "application/json;version=20230302" });
+        const row = { k: c.k, data: summarize(d.data || [], tracked), updated_at: new Date().toISOString() };
+        cache[c.k] = row; rows.push(row);
+      } catch (e) {}
+    }));
+    await sbUpsert(rows);
+
+    const coins = base.map(({ p, a, k }) => {
+      const w = cache[k]?.data || null;
+      const sc = Math.round(0.5 * a.score + 0.5 * (w ? whaleScore(w) : 0));
+      let lb = "Menunggu data whale", t = "flat";
+      if (w) {
+        if (w.bu > w.su && w.nb >= 2 && sc >= 60) { lb = "Akumulasi whale"; t = "up"; }
+        else if (w.su > w.bu && w.ns >= 2) { lb = "Distribusi whale"; t = "down"; }
+        else lb = "Netral";
+      }
+      return {
+        k, s: String(p.baseToken.symbol || "?").slice(0, 16), n: String(p.baseToken.name || "").slice(0, 40),
+        c: CHAINS[p.chainId],
+        a: p.pairCreatedAt ? Math.max(0, Math.round((Date.now() - p.pairCreatedAt) / 36e5)) : 9999,
+        sc, m: a.score, lb, t, wh: w, b: a.ratio, x: a.accel, l: a.liq, v: a.avg, p: a.pc24,
+        r: (a.why + " " + whaleText(w)).trim(), u: p.url,
+      };
+    }).sort((x, y) => y.sc - x.sc).slice(0, 60);
 
     res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
     res.status(200).json({ updated: Date.now(), coins });
