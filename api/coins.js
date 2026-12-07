@@ -8,6 +8,7 @@ const WHALE = Number(process.env.WHALE_USD) || 5000; // ambang whale (USD), bisa
 const SB = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 const SK = process.env.SUPABASE_SECRET_KEY || "";
 let sbErr = "";
+const SKIP = new Set(["SOL","WSOL","ETH","WETH","BTC","WBTC","CBBTC","BTCB","USDC","USDT","DAI","USDE","STETH","WSTETH","WBNB","BNB","SUSDE"]);
 
 const getJson = async (url, headers = {}, ms = 8000) => {
   const r = await fetch(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(ms) });
@@ -108,19 +109,33 @@ function whaleText(w) {
 module.exports = async (req, res) => {
   try {
     sbErr = "";
-    // Penemuan koin: DexScreener (profil + boost) dan GeckoTerminal (trending, pool baru, volume tertinggi)
-    const jobs = [];
-    ["token-profiles/latest/v1", "token-boosts/latest/v1", "token-boosts/top/v1"].forEach((path) =>
-      jobs.push(getJson(`${API}/${path}`).then((l) => l.map((t) => [t.chainId, t.tokenAddress])).catch(() => [])));
-    for (const [chain, net] of Object.entries(GECKO_NET)) {
-      ["trending_pools?duration=1h", "new_pools", "pools?sort=h24_volume_usd_desc"].forEach((path) =>
-        jobs.push(getJson(`${GECKO}/networks/${net}/${path}`, { accept: "application/json;version=20230302" })
-          .then((d) => (d.data || []).map((x) => [chain, String(x.relationships?.base_token?.data?.id || "").split("_").slice(1).join("_")]))
-          .catch(() => [])));
+    const now = Date.now();
+    const cache = {}, rows = [], errs = [];
+    const dbRows = await sbGet("whale_cache?select=k,data,updated_at&limit=500");
+    dbRows.forEach((r) => (cache[r.k] = r));
+    const ageOf = (k) => (cache[k] ? now - new Date(cache[k].updated_at).getTime() : 1e12);
+
+    // Penemuan koin dari GeckoTerminal: di-cache 5 menit supaya tidak kena batas permintaan
+    let geckoList = [];
+    if (ageOf("_discover") < 5 * 60 * 1000 && cache["_discover"].data?.list) geckoList = cache["_discover"].data.list;
+    else {
+      for (const [chain, net] of Object.entries(GECKO_NET)) {
+        const parts = await Promise.all(["trending_pools?duration=1h", "new_pools", "pools?sort=h24_volume_usd_desc"].map((path) =>
+          getJson(`${GECKO}/networks/${net}/${path}`, { accept: "application/json;version=20230302" })
+            .then((d) => (d.data || []).map((x) => [chain, String(x.relationships?.base_token?.data?.id || "").split("_").slice(1).join("_")]))
+            .catch((e) => { errs.push(String(e.message || e).slice(0, 100)); return []; })));
+        geckoList.push(...parts.flat());
+      }
+      if (geckoList.length) {
+        const row = { k: "_discover", data: { list: geckoList }, updated_at: new Date().toISOString() };
+        cache["_discover"] = row; rows.push(row);
+      } else if (cache["_discover"]?.data?.list) geckoList = cache["_discover"].data.list;
     }
+    const dexLists = await Promise.all(["token-profiles/latest/v1", "token-boosts/latest/v1", "token-boosts/top/v1"].map((path) =>
+      getJson(`${API}/${path}`).then((l) => l.map((t) => [t.chainId, t.tokenAddress])).catch(() => [])));
 
     const byChain = {};
-    (await Promise.all(jobs)).flat().forEach(([chain, addr]) => {
+    [...geckoList, ...dexLists.flat()].forEach(([chain, addr]) => {
       if (CHAINS[chain] && addr) (byChain[chain] = byChain[chain] || new Set()).add(addr);
     });
 
@@ -142,30 +157,32 @@ module.exports = async (req, res) => {
     });
 
     const base = Object.values(best)
-      .filter((p) => CHAINS[p.chainId] && n(p.liquidity?.usd) >= 8000 && n(p.volume?.h24) >= 10000 &&
+      .filter((p) => CHAINS[p.chainId] && !SKIP.has(String(p.baseToken?.symbol || "").toUpperCase()) &&
+        n(p.liquidity?.usd) >= 8000 && n(p.volume?.h24) >= 10000 &&
         (n(p.txns?.h1?.buys) + n(p.txns?.h1?.sells)) >= 10)
       .map((p) => ({ p, a: analyze(p), k: p.chainId + ":" + p.baseToken.address }))
       .sort((x, y) => y.a.score - x.a.score)
       .slice(0, 60);
 
-    // Data whale: hasil disimpan di Supabase, pindai maksimal 8 koin per permintaan (batas API gratis)
-    const cache = {};
-    const dbRows = await sbGet("whale_cache?select=k,data,updated_at&limit=500");
-    dbRows.forEach((r) => (cache[r.k] = r));
+    // Pemindaian whale: pelan-pelan (3 koin per permintaan, satu per satu) supaya tidak kena batas API
     const tracked = new Set((await sbGet("tracked_wallets?select=address&limit=1000")).map((r) => String(r.address).toLowerCase()));
-    const now = Date.now();
-    const age = (k) => (cache[k] ? now - new Date(cache[k].updated_at).getTime() : 1e12);
-    const toScan = base.slice(0, 25).filter((c) => c.p.pairAddress && age(c.k) > 10 * 60 * 1000)
-      .sort((x, y) => age(y.k) - age(x.k)).slice(0, 8);
-    const rows = [], errs = [];
-    await Promise.all(toScan.map(async (c) => {
+    const toScan = base.slice(0, 20).filter((c) => c.p.pairAddress && ageOf(c.k) > 15 * 60 * 1000)
+      .sort((x, y) => ageOf(y.k) - ageOf(x.k)).slice(0, 3);
+    let blocked = false;
+    for (const c of toScan) {
+      if (blocked) break;
       try {
         const d = await getJson(`${GECKO}/networks/${GECKO_NET[c.p.chainId]}/pools/${c.p.pairAddress}/trades?trade_volume_in_usd_greater_than=${WHALE}`,
           { accept: "application/json;version=20230302" }, 15000);
         const row = { k: c.k, data: summarize(d.data || [], tracked), updated_at: new Date().toISOString() };
         cache[c.k] = row; rows.push(row);
-      } catch (e) { errs.push(String(e.message || e).slice(0, 140)); }
-    }));
+      } catch (e) {
+        const m = String(e.message || e).slice(0, 140);
+        errs.push(m);
+        if (m.includes("429")) blocked = true;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
     await sbUpsert(rows);
 
     const coins = base.map(({ p, a, k }) => {
@@ -188,7 +205,8 @@ module.exports = async (req, res) => {
 
     res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
     res.status(200).json({ updated: Date.now(), coins,
-      dbg: { ambang: WHALE, envSupabase: !!(SB && SK), dipindai: toScan.length, berhasil: rows.length, dariCache: dbRows.length, error: errs.slice(0, 3), supabase: sbErr || "ok" } });
+      dbg: { ambang: WHALE, envSupabase: !!(SB && SK), dipindai: toScan.length, berhasil: rows.filter((r) => r.k !== "_discover").length,
+        dariCache: dbRows.length, error: errs.slice(0, 3), supabase: sbErr || "ok" } });
   } catch (e) {
     res.status(502).json({ error: "Gagal mengambil data", detail: String(e.message || e) });
   }
