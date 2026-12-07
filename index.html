@@ -49,7 +49,7 @@ footer{margin-top:30px;color:var(--muted);font-size:13px;max-width:60ch}
 <body>
 <main class="wrap">
   <h1>VOID</h1>
-  <p class="tag">Radar koin Solana, Ethereum, dan BSC dari data DexScreener dan GeckoTerminal. Skor makin tinggi, tekanan beli makin kuat.</p>
+  <p class="tag">Radar koin Solana, Ethereum, dan BSC dari data DexScreener dan GeckoTerminal. Skor makin tinggi, aktivitas whale makin condong ke beli.</p>
   <p class="sum" id="sum">Memuat data…</p>
   <p class="upd" id="upd"></p>
   <div class="bar">
@@ -66,7 +66,7 @@ footer{margin-top:30px;color:var(--muted);font-size:13px;max-width:60ch}
     </div>
   </div>
   <ul class="list" id="list"></ul>
-  <footer>Skor dihitung dari tekanan beli, akselerasi volume, likuiditas, ukuran transaksi, dan pergerakan harga. Data wallet whale asli belum termasuk. Ini sinyal, bukan prediksi atau nasihat finansial. Memecoin bisa dimanipulasi dan bisa turun tajam.</footer>
+  <footer>Skor gabungan: 50% data pasar (tekanan beli, volume, likuiditas) dan 50% transaksi besar (whale) 24 jam terakhir. Koin yang belum dipindai whale-nya otomatis berskor maksimal 50. Ini sinyal, bukan prediksi atau nasihat finansial. Memecoin bisa dimanipulasi dan bisa turun tajam.</footer>
 </main>
 <script>
 var coins=[],f={age:"all",chain:"all"},op={};
@@ -75,14 +75,15 @@ function st(x){return x>=70?["Tekanan beli","up"]:x>=50?["Netral","flat"]:["Teka
 function vd(x){return x>=75?"Layak dipantau untuk entry, tetap pakai batas rugi.":x>=50?"Tunggu konfirmasi sebelum ikut buy.":"Hindari dulu sampai sinyal membaik."}
 function age(a){return a>=9999?"Usia tidak diketahui":a<24?"Pair baru · "+a+" jam":Math.floor(a/24)+" hari"}
 function money(n){return n>=1e6?"$"+(n/1e6).toFixed(1)+"M":n>=1e4?"$"+Math.round(n/1e3)+"k":"$"+Math.round(n)}
+function wh(c){var w=c.wh;if(!w)return"";return '<div class="stats"><div>Whale beli 24j<b>'+money(w.bu)+'</b></div><div>Whale jual 24j<b>'+money(w.su)+'</b></div><div>Wallet pembeli<b>'+w.nb+(w.cu?" ("+w.cu+" kurasi)":"")+'</b></div><div>Beli berulang<b>'+w.rp+' wallet</b></div></div>'}
 function render(){
   var el=document.getElementById("list");
   var arr=coins.filter(function(c){return (f.age=="all"||(f.age=="new"?c.a<24:c.a>=24))&&(f.chain=="all"||c.c==f.chain)});
-  var up=coins.filter(function(c){return c.sc>=70}).length,dn=coins.filter(function(c){return c.sc<50}).length;
-  document.getElementById("sum").innerHTML="<b>"+up+" koin</b> tekanan beli kuat, <i>"+dn+" koin</i> tekanan jual.";
+  var up=coins.filter(function(c){return c.t=="up"}).length,dn=coins.filter(function(c){return c.t=="down"}).length;
+  document.getElementById("sum").innerHTML="<b>"+up+" koin</b> akumulasi whale, <i>"+dn+" koin</i> distribusi whale.";
   if(!arr.length){el.innerHTML='<li class="empty">Belum ada koin untuk filter ini. Coba ubah filter usia atau chain.</li>';return}
   el.innerHTML=arr.map(function(c){
-    var s=st(c.sc),link=/^https:\/\/dexscreener\.com\//.test(c.u)?'<a href="'+esc(c.u)+'" target="_blank" rel="noopener noreferrer">Buka di DexScreener</a>':"";
+    var s=[c.lb,c.t],link=/^https:\/\/dexscreener\.com\//.test(c.u)?'<a href="'+esc(c.u)+'" target="_blank" rel="noopener noreferrer">Buka di DexScreener</a>':"";
     return '<li class="coin'+(op[c.k]?" open":"")+'"><button aria-expanded="'+(!!op[c.k])+'" data-k="'+esc(c.k)+'">'+
       '<span class="nm">$'+esc(c.s)+'<small>'+esc(c.n)+' · '+esc(c.c)+'</small></span>'+
       '<span class="sc">'+c.sc+'<span>/100</span></span>'+
@@ -92,7 +93,7 @@ function render(){
       '<div>Beli 1 jam<b>'+Math.round(c.b*100)+'%</b></div>'+
       '<div>Akselerasi volume<b>'+c.x.toFixed(1)+'x</b></div>'+
       '<div>Likuiditas<b>'+money(c.l)+'</b></div>'+
-      '<div>Rata-rata transaksi<b>'+money(c.v)+'</b></div></div>'+
+      '<div>Rata-rata transaksi<b>'+money(c.v)+'</b></div></div>'+wh(c)+
       '<p class="why">'+esc(c.r)+'</p><p class="verdict">'+vd(c.sc)+'</p>'+link+'</div></li>';
   }).join("");
 }
