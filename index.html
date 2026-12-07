@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VOID Radar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F3F0F8;--surface:#FFFFFF;--text:#1B1530;--muted:#6B6482;--line:#DDD6EC;--accent:#5B3FD1;--up:#0B8F73;--down:#CF3F34;--flat:#9A7A1E;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#120E1E;--surface:#1B1630;--text:#ECE7F8;--muted:#9A92B5;--line:#2C2545;--accent:#A58BFF;--up:#3DD6B0;--down:#FF7B6E;--flat:#E6C25A;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#120E1E;--surface:#1B1630;--text:#ECE7F8;--muted:#9A92B5;--line:#2C2545;--accent:#A58BFF;--up:#3DD6B0;--down:#FF7B6E;--flat:#E6C25A;color-scheme:dark}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
+.wrap{max-width:760px;margin:0 auto;padding:28px 18px 48px}
+h1{margin:0;font-size:clamp(56px,16vw,96px);font-weight:800;letter-spacing:-.04em;line-height:.9}
+.tag{margin:10px 0 0;color:var(--muted);font-size:17px;max-width:46ch}
+.sum{margin:26px 0 0;font-size:20px;font-weight:600;max-width:34ch;min-height:30px}
+.sum b{color:var(--up)}.sum i{font-style:normal;color:var(--down)}
+.upd{margin:6px 0 0;color:var(--muted);font-size:14px}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;margin:22px 0 14px}
+.grp{display:flex;gap:4px;padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.grp button{font:inherit;font-size:14px;color:var(--muted);background:none;border:0;padding:7px 12px;border-radius:9px;cursor:pointer}
+.grp button[aria-pressed="true"]{background:var(--accent);color:#fff}
+.grp button:focus-visible,.coin>button:focus-visible,.det a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.list{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.coin{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.coin>button{all:unset;display:grid;grid-template-columns:1fr auto;gap:4px 14px;width:100%;padding:14px 16px;cursor:pointer;box-sizing:border-box}
+.nm{font-size:19px;font-weight:700;overflow-wrap:anywhere}.nm small{font-weight:400;color:var(--muted);font-size:14px;margin-left:6px}
+.meta{grid-column:1;color:var(--muted);font-size:14px}
+.st{font-weight:600}.st.up{color:var(--up)}.st.flat{color:var(--flat)}.st.down{color:var(--down)}
+.sc{grid-column:2;grid-row:1/3;text-align:right;font-size:34px;font-weight:800;letter-spacing:-.03em;line-height:1;align-self:center}
+.sc span{font-size:13px;font-weight:400;color:var(--muted);letter-spacing:0}
+.track{grid-column:1/3;height:6px;background:var(--line);border-radius:4px;margin-top:8px}
+.fill{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.det{display:none;padding:0 16px 16px;border-top:1px solid var(--line)}
+.coin.open .det{display:block}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}
+.stats div{font-size:13px;color:var(--muted)}.stats b{display:block;font-size:18px;color:var(--text)}
+.why{margin:0 0 10px;font-size:15px}
+.verdict{margin:0 0 8px;font-size:14px;color:var(--muted)}
+.det a{color:var(--accent);font-size:14px}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+footer{margin-top:30px;color:var(--muted);font-size:13px;max-width:60ch}
+@media (min-width:560px){.stats{grid-template-columns:repeat(4,1fr)}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>VOID</h1>
+  <p class="tag">Radar koin Solana dan Ethereum dari data DexScreener. Skor makin tinggi, tekanan beli makin kuat.</p>
+  <p class="sum" id="sum">Memuat data…</p>
+  <p class="upd" id="upd"></p>
+  <div class="bar">
+    <div class="grp" id="fAge" role="group" aria-label="Filter usia">
+      <button data-v="all" aria-pressed="true">Semua</button>
+      <button data-v="new" aria-pressed="false">Pair baru</button>
+      <button data-v="old" aria-pressed="false">Di atas 1 hari</button>
+    </div>
+    <div class="grp" id="fChain" role="group" aria-label="Filter chain">
+      <button data-v="all" aria-pressed="true">Semua chain</button>
+      <button data-v="SOL" aria-pressed="false">Solana</button>
+      <button data-v="ETH" aria-pressed="false">Ethereum</button>
+    </div>
+  </div>
+  <ul class="list" id="list"></ul>
+  <footer>Skor dihitung dari tekanan beli, akselerasi volume, likuiditas, ukuran transaksi, dan pergerakan harga. Data wallet whale asli belum termasuk. Ini sinyal, bukan prediksi atau nasihat finansial. Memecoin bisa dimanipulasi dan bisa turun tajam.</footer>
+</main>
+<script>
+var coins=[],f={age:"all",chain:"all"},op={};
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function st(x){return x>=70?["Tekanan beli","up"]:x>=50?["Netral","flat"]:["Tekanan jual","down"]}
+function vd(x){return x>=75?"Layak dipantau untuk entry, tetap pakai batas rugi.":x>=50?"Tunggu konfirmasi sebelum ikut buy.":"Hindari dulu sampai sinyal membaik."}
+function age(a){return a>=9999?"Usia tidak diketahui":a<24?"Pair baru · "+a+" jam":Math.floor(a/24)+" hari"}
+function money(n){return n>=1e6?"$"+(n/1e6).toFixed(1)+"M":n>=1e4?"$"+Math.round(n/1e3)+"k":"$"+Math.round(n)}
+function render(){
+  var el=document.getElementById("list");
+  var arr=coins.filter(function(c){return (f.age=="all"||(f.age=="new"?c.a<24:c.a>=24))&&(f.chain=="all"||c.c==f.chain)});
+  var up=coins.filter(function(c){return c.sc>=70}).length,dn=coins.filter(function(c){return c.sc<50}).length;
+  document.getElementById("sum").innerHTML="<b>"+up+" koin</b> tekanan beli kuat, <i>"+dn+" koin</i> tekanan jual.";
+  if(!arr.length){el.innerHTML='<li class="empty">Belum ada koin untuk filter ini. Coba ubah filter usia atau chain.</li>';return}
+  el.innerHTML=arr.map(function(c){
+    var s=st(c.sc),link=/^https:\/\/dexscreener\.com\//.test(c.u)?'<a href="'+esc(c.u)+'" target="_blank" rel="noopener noreferrer">Buka di DexScreener</a>':"";
+    return '<li class="coin'+(op[c.k]?" open":"")+'"><button aria-expanded="'+(!!op[c.k])+'" data-k="'+esc(c.k)+'">'+
+      '<span class="nm">$'+esc(c.s)+'<small>'+esc(c.n)+' · '+esc(c.c)+'</small></span>'+
+      '<span class="sc">'+c.sc+'<span>/100</span></span>'+
+      '<span class="meta"><span class="st '+s[1]+'">'+s[0]+'</span> · '+age(c.a)+'</span>'+
+      '<span class="track"><span class="fill" style="width:'+c.sc+'%"></span></span></button>'+
+      '<div class="det"><div class="stats">'+
+      '<div>Beli 1 jam<b>'+Math.round(c.b*100)+'%</b></div>'+
+      '<div>Akselerasi volume<b>'+c.x.toFixed(1)+'x</b></div>'+
+      '<div>Likuiditas<b>'+money(c.l)+'</b></div>'+
+      '<div>Rata-rata transaksi<b>'+money(c.v)+'</b></div></div>'+
+      '<p class="why">'+esc(c.r)+'</p><p class="verdict">'+vd(c.sc)+'</p>'+link+'</div></li>';
+  }).join("");
+}
+document.getElementById("list").addEventListener("click",function(e){
+  var b=e.target.closest("button[data-k]");if(!b)return;
+  var k=b.getAttribute("data-k");op[k]=!op[k];b.parentNode.classList.toggle("open",op[k]);b.setAttribute("aria-expanded",op[k]);
+});
+function bind(id,key){
+  document.getElementById(id).addEventListener("click",function(e){
+    var b=e.target.closest("button");if(!b)return;
+    f[key]=b.getAttribute("data-v");
+    Array.prototype.forEach.call(this.children,function(x){x.setAttribute("aria-pressed",x===b)});
+    render();
+  });
+}
+function load(){
+  fetch("/api/coins").then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){
+    coins=d.coins||[];
+    document.getElementById("upd").textContent="Diperbarui "+new Date(d.updated).toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"})+" · otomatis tiap 1 menit";
+    render();
+  }).catch(function(){
+    if(!coins.length)document.getElementById("sum").textContent="Data belum bisa dimuat. Coba muat ulang beberapa saat lagi.";
+  });
+}
+bind("fAge","age");bind("fChain","chain");load();setInterval(load,60000);
+</script>
+</body>
+</html>
