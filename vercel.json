@@ -1,0 +1,5 @@
+{
+  "functions": {
+    "api/coins.js": { "maxDuration": 30 }
+  }
+}
