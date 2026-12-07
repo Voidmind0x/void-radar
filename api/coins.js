@@ -1,10 +1,12 @@
-// VOID Radar - API: ambil data DexScreener, hitung skor, kirim sebagai JSON.
-// Jalan di Vercel (gratis). Hasil di-cache 60 detik supaya aman dari batas rate DexScreener.
+// VOID Radar - API: cari koin dari beberapa sumber, ambil data DexScreener, hitung skor.
+// Jalan di Vercel (gratis). Hasil di-cache 60 detik supaya aman dari batas rate API.
 const API = "https://api.dexscreener.com";
-const CHAINS = { solana: "SOL", ethereum: "ETH" };
+const GECKO = "https://api.geckoterminal.com/api/v2";
+const CHAINS = { solana: "SOL", ethereum: "ETH", bsc: "BSC" };
+const GECKO_NET = { solana: "solana", ethereum: "eth", bsc: "bsc" };
 
-const getJson = async (url) => {
-  const r = await fetch(url, { headers: { accept: "application/json" } });
+const getJson = async (url, headers = {}) => {
+  const r = await fetch(url, { headers: { accept: "application/json", ...headers }, signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error(url + " -> " + r.status);
   return r.json();
 };
@@ -44,25 +46,31 @@ function analyze(p) {
 
 module.exports = async (req, res) => {
   try {
-    const lists = await Promise.all([
-      getJson(API + "/token-profiles/latest/v1"),
-      getJson(API + "/token-boosts/latest/v1"),
-      getJson(API + "/token-boosts/top/v1"),
-    ].map((p) => p.catch(() => [])));
+    // Penemuan koin: DexScreener (profil + boost) dan GeckoTerminal (trending, pool baru, volume tertinggi)
+    const jobs = [];
+    ["token-profiles/latest/v1", "token-boosts/latest/v1", "token-boosts/top/v1"].forEach((path) =>
+      jobs.push(getJson(`${API}/${path}`).then((l) => l.map((t) => [t.chainId, t.tokenAddress])).catch(() => [])));
+    for (const [chain, net] of Object.entries(GECKO_NET)) {
+      ["trending_pools?duration=1h", "new_pools", "pools?sort=h24_volume_usd_desc"].forEach((path) =>
+        jobs.push(getJson(`${GECKO}/networks/${net}/${path}`, { accept: "application/json;version=20230302" })
+          .then((d) => (d.data || []).map((x) => [chain, String(x.relationships?.base_token?.data?.id || "").split("_").slice(1).join("_")]))
+          .catch(() => [])));
+    }
 
     const byChain = {};
-    lists.flat().forEach((t) => {
-      if (CHAINS[t.chainId] && t.tokenAddress) (byChain[t.chainId] = byChain[t.chainId] || new Set()).add(t.tokenAddress);
+    (await Promise.all(jobs)).flat().forEach(([chain, addr]) => {
+      if (CHAINS[chain] && addr) (byChain[chain] = byChain[chain] || new Set()).add(addr);
     });
 
-    const pairs = [];
+    // Data pair lengkap dari DexScreener, dibatch 30 token per panggilan
+    const calls = [];
     for (const chain of Object.keys(byChain)) {
       const addrs = [...byChain[chain]];
       for (let i = 0; i < addrs.length; i += 30) {
-        const d = await getJson(`${API}/tokens/v1/${chain}/${addrs.slice(i, i + 30).join(",")}`).catch(() => []);
-        pairs.push(...d);
+        calls.push(getJson(`${API}/tokens/v1/${chain}/${addrs.slice(i, i + 30).join(",")}`).catch(() => []));
       }
     }
+    const pairs = (await Promise.all(calls)).flat();
 
     // Satu pair terbaik (likuiditas tertinggi) per token
     const best = {};
@@ -72,8 +80,8 @@ module.exports = async (req, res) => {
     });
 
     const coins = Object.values(best)
-      .filter((p) => CHAINS[p.chainId] && n(p.liquidity?.usd) >= 10000 && n(p.volume?.h24) >= 20000 &&
-        (n(p.txns?.h1?.buys) + n(p.txns?.h1?.sells)) >= 20)
+      .filter((p) => CHAINS[p.chainId] && n(p.liquidity?.usd) >= 8000 && n(p.volume?.h24) >= 10000 &&
+        (n(p.txns?.h1?.buys) + n(p.txns?.h1?.sells)) >= 10)
       .map((p) => {
         const a = analyze(p);
         return {
@@ -87,11 +95,11 @@ module.exports = async (req, res) => {
         };
       })
       .sort((x, y) => y.sc - x.sc)
-      .slice(0, 40);
+      .slice(0, 60);
 
     res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=120");
     res.status(200).json({ updated: Date.now(), coins });
   } catch (e) {
-    res.status(502).json({ error: "Gagal mengambil data DexScreener", detail: String(e.message || e) });
+    res.status(502).json({ error: "Gagal mengambil data", detail: String(e.message || e) });
   }
 };
